@@ -1,0 +1,82 @@
+name: CI/CD
+
+# Quand le pipeline se déclenche
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write   # nécessaire pour publier l'image sur GitHub Container Registry
+
+jobs:
+  # ---------- CI : vérifier la qualité du code ----------
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (style et erreurs courantes)
+        run: ruff check .
+
+      - name: Tests unitaires
+        run: pytest -v
+
+  # ---------- CI : construire et tester l'image Docker ----------
+  docker:
+    needs: test            # ne s'exécute que si les tests passent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construire l'image
+        run: docker build -t devops-mini-projet:${{ github.sha }} .
+
+      - name: Test de fumée (smoke test) du conteneur
+        run: |
+          docker run -d --name api -p 5000:5000 devops-mini-projet:${{ github.sha }}
+          for i in $(seq 1 10); do
+            curl -fs http://localhost:5000/health && exit 0
+            sleep 2
+          done
+          docker logs api
+          exit 1
+
+  # ---------- CD : publier l'image (seulement sur main) ----------
+  publish:
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Connexion à GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Nom de l'image en minuscules
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Construire et pousser l'image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}

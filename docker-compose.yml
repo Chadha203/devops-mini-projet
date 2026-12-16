@@ -1,0 +1,9 @@
+services:
+  api:
+    build: .
+    image: devops-mini-projet:local
+    ports:
+      - "5000:5000"
+    environment:
+      APP_VERSION: "local"
+    restart: unless-stopped
